@@ -2,7 +2,7 @@
 
 **Système de monitoring intelligent pour compteurs Linky français**
 
-Collecte automatique des données de consommation électrique via le protocole TIC (Télé-Information Client) avec upload vers ThingSpeak, interface web temps réel, et persistance locale des données.
+Ce projet permet de collecter automatiquement les données de consommation électrique de votre compteur Linky via le protocole TIC (Télé-Information Client). Il envoie ensuite ces données vers une API personnalisée, offre une interface web en temps réel et assure une persistance locale des données en cas de coupure réseau.
 
 ---
 
@@ -10,63 +10,43 @@ Collecte automatique des données de consommation électrique via le protocole T
 
 - [Fonctionnalités](#-fonctionnalités)
 - [Matériel requis](#-matériel-requis)
-- [Installation](#-installation)
-- [Premier démarrage](#-premier-démarrage)
-- [Utilisation](#-utilisation)
-- [Interface web](#-interface-web)
-- [Scénarios d'utilisation](#-scénarios-dutilisation)
-- [Architecture technique](#-architecture-technique)
-- [API REST](#-api-rest)
+- [Installation et Premier démarrage](#-installation-et-premier-démarrage)
+- [Utilisation de l'interface web](#-utilisation-de-linterface-web)
 - [Indicateurs LED](#-indicateurs-led)
 - [Dépannage](#-dépannage)
 - [FAQ](#-faq)
+- [Détails techniques pour développeurs](#-détails-techniques-pour-développeurs)
+- [Ressources](#-ressources)
+- [Licence](#-licence)
+- [Contributions](#-contributions)
+- [Support](#-support)
 
 ---
 
 ## ✨ Fonctionnalités
 
-### 🎯 Fonctionnalités principales
+- ✅ **Lecture TIC en temps réel** : Récupération des données de votre compteur Linky.
+- ✅ **Upload API Personnalisée** : Envoi automatique des données vers votre propre service web. Conçu pour fonctionner avec l'application **Statelec**, mais facilement adaptable.
+- ✅ **Persistance locale** : Stockage des données sur l'appareil (jusqu'à 41h) en cas de coupure WiFi.
+- ✅ **Interface web** : Un tableau de bord accessible via navigateur pour visualiser les données en temps réel et configurer l'appareil.
+- ✅ **Configuration facile** : Un portail captif (comme dans les hôtels) pour configurer le WiFi, l'URL de votre API et la clé API.
+- ✅ **Résilience WiFi** : Collecte continue des données même sans WiFi, avec reconnexion automatique.
+- ✅ **Réinitialisation** : Possibilité de réinitialiser la configuration via l'interface web ou un bouton physique.
+- ✅ **Historique des messages API** : Affichage des 3 dernières réponses de votre API directement sur le tableau de bord.
 
-- ✅ **Lecture TIC en temps réel** : Protocole standard Linky (9600 bauds, 7E1)
-- ✅ **Upload ThingSpeak** : Envoi automatique vers le cloud (configurable)
-- ✅ **Persistance locale** : Stockage binaire jusqu'à 5000 enregistrements (~41h à 30s)
-- ✅ **Interface web** : Dashboard temps réel avec WebSocket
-- ✅ **Configuration WiFi** : Portail captif WiFiManager au premier boot
-- ✅ **Résilience WiFi** : Continue la collecte même sans WiFi, reconnexion automatique
-- ✅ **Reset configuration** : Via bouton web ou pin physique
+### 📊 Données collectées et envoyées
 
-### 📊 Données collectées
-
-| Étiquette TIC | Description | ThingSpeak Field |
-|---------------|-------------|------------------|
-| `SINSTS` | Puissance instantanée (W) | Field 1 |
-| `EASF01` | Index Heures Pleines (kWh) | Field 2 |
-| `EASF02` | Index Heures Creuses (kWh) | Field 3 |
-| `IRMS1` | Courant (A) | Field 4 |
-| `URMS1` | Tension (V) | Field 5 |
-| `SMAXSN` | Puissance max journée (W) | Field 6 |
-| `NTARF` | Tarif actuel (1=HP, 2=HC) | Field 7 |
-| - | Consommation depuis dernier envoi (Wh) | Field 8 |
-
-### 🔄 Gestion intelligente du WiFi
-
-```
-┌─────────────────────────────────────────────────┐
-│  WiFi OK    → Mode complet (collecte + upload) │
-│  WiFi DOWN  → Mode local (collecte uniquement) │
-│               → Stockage binaire (5000 records) │
-│               → Reconnexion auto toutes les 5min│
-│  WiFi BACK  → Upload automatique du buffer     │
-└─────────────────────────────────────────────────┘
-```
-
-**Garantie : La collecte TIC n'est JAMAIS interrompue !**
+| Donnée | Description | Paramètre API |
+|---------------|-------------|---------------|
+| `SINSTS` | Puissance instantanée (W) | `papp` |
+| `EASF01` | Index Heures Pleines (kWh) | `hchp` |
+| `EASF02` | Index Heures Creuses (kWh) | `hchc` |
+| `NTARF` | Tarif actuel (1=HC, 2=HP) | `ptec` |
+| `DATE` | Horodate de la mesure | `timestamp` |
 
 ---
 
 ## 🛠️ Matériel requis
-
-### Matériel principal
 
 | Composant | Modèle | Quantité | Notes |
 |-----------|--------|----------|-------|
@@ -90,255 +70,141 @@ Optionnel : Bouton Reset
 └──────────┘              └──────────────┘
 ```
 
-### Schéma de câblage
-
-```
-         Linky TIC                  Wemos D1 Mini
-         ┌─────┐
-    I1 ──┤  •  ├──────────────────── D7 (RX)
-    I2 ──┤  •  ├──────────────────── GND
-         └─────┘
-                                     D6 ────┬─── Bouton Reset
-                                            │
-                                           GND
-```
-
 > ⚠️ **Important** : Le Linky TIC fournit un signal série inversé. Utilisez D7 en SoftwareSerial avec polarité correcte.
 
 ---
 
-## 📦 Installation
+## 📦 Installation et Premier démarrage
 
-### 1. Prérequis logiciels
+### 1. Prérequis
 
-- **PlatformIO** : [Installation](https://platformio.org/install)
-- **Git** (optionnel)
+- **PlatformIO** : Un environnement de développement pour l'embarqué. [Installation](https://platformio.org/install)
+- **Git** (optionnel) : Pour cloner le projet.
 
-### 2. Clonage du projet
+### 2. Téléchargement du projet
 
 ```bash
 git clone https://github.com/votre-repo/LinkyMonitor.git
 cd LinkyMonitor
 ```
+Ou téléchargez le ZIP du projet.
 
-Ou téléchargez et extrayez le ZIP du projet.
-
-### 3. Compilation
+### 3. Compilation et Téléversement (Flash)
 
 ```bash
-# Installation automatique des dépendances
+# Installe les dépendances et compile le projet
 pio run
 
-# Compilation + Upload
+# Compile et téléverse le firmware sur votre Wemos D1 Mini
 pio run -t upload
 
-# Monitoring série (115200 bauds)
+# Pour voir les messages de l'appareil (débogage)
 pio device monitor -b 115200
 ```
 
-### 4. Dépendances automatiques
+### 4. Configuration initiale (Portail Captif)
 
-Les bibliothèques suivantes sont installées automatiquement par PlatformIO :
+Au premier démarrage (ou après une réinitialisation), le module crée son propre réseau WiFi :
 
-- `ESP8266WiFi` - Gestion WiFi
-- `ESPAsyncWebServer` - Serveur web asynchrone
-- `ESPAsyncTCP` - TCP asynchrone
-- `ArduinoJson` v6.21.3 - Gestion JSON
-- `WiFiManager` v2.0.16-rc.2 - Configuration WiFi
+1.  **Connectez-vous au WiFi** : Cherchez le réseau `LinkyMonitor_SETUP` (pas de mot de passe).
+2.  **Ouvrez votre navigateur** : Un portail de configuration devrait s'ouvrir automatiquement. Sinon, allez sur `http://192.168.4.1`.
+3.  **Remplissez le formulaire** :
+    *   Nom (SSID) et mot de passe de votre réseau WiFi domestique.
+    *   **URL de votre API personnalisée** (ex: `http://orwell.alwaysdata.net/api/data`).
+    *   **Clé API personnalisée** (fournie par votre service API).
+    *   Intervalles de collecte et d'upload (par défaut 30 secondes).
+4.  **Cliquez sur "Save"** : Le module redémarre et se connecte à votre WiFi.
 
----
+### 5. Vérification
 
-## 🚀 Premier démarrage
-
-### Étape 1 : Flash du firmware
-
-```bash
-pio run -t upload
-```
-
-### Étape 2 : Configuration initiale
-
-Au premier boot, le module démarre en **mode AP** (Access Point) :
-
-```
-╔════════════════════════════════════╗
-║  MODE CONFIGURATION (AP)           ║
-╚════════════════════════════════════╝
-1. Connectez-vous au WiFi: LinkyMonitor_SETUP
-2. Le portail captif devrait s'ouvrir automatiquement
-3. Configurez WiFi + ThingSpeak API Key
-4. Le module redémarrera automatiquement
-```
-
-**Actions à faire :**
-
-1. **Connectez-vous au WiFi** : `LinkyMonitor_SETUP` (pas de mot de passe)
-2. **Portail captif** : S'ouvre automatiquement (sinon allez sur `192.168.4.1`)
-3. **Remplissez le formulaire** :
-   - SSID WiFi de votre box
-   - Mot de passe WiFi
-   - **ThingSpeak API Key** (obligatoire)
-   - Intervalle collecte (défaut: 30s)
-   - Intervalle upload (défaut: 30s)
-4. **Cliquez sur "Save"** → Le module redémarre
-
-### Étape 3 : Vérification
-
-Ouvrez le moniteur série (`pio device monitor -b 115200`) :
-
-```
-✅ Configuration chargée
-   WiFi SSID: Livebox-XXXX
-   ThingSpeak API: ABC123XYZ
-
-📡 Connexion WiFi (Livebox-XXXX) - 15s max...
-✅ WiFi connecté - Mode complet
-   IP: 192.168.1.100
-   URL: http://192.168.1.100
-✅ TIC démarré
-⏱️  Intervalles: Collecte=30s | Upload=30s
-```
-
-🎉 **C'est prêt !** Accédez à l'interface web via l'IP affichée.
+Après le redémarrage, ouvrez le moniteur série (`pio device monitor -b 115200`). Vous devriez voir des messages de connexion réussie et l'adresse IP de l'appareil.
 
 ---
 
-## 💻 Utilisation
+## 💻 Utilisation de l'interface web
 
-### Interface web
+Accédez à l'adresse IP de votre module (ex: `http://192.168.1.100`) via votre navigateur.
 
-Accédez à l'IP du module (ex: `http://192.168.1.100`)
-
-**Dashboard en temps réel :**
-
-![Interface web](docs/interface-preview.png)
-
-#### Sections de l'interface
-
-1. **📊 Tuiles de données** (mise à jour en temps réel)
-   - Puissance instantanée (W)
-   - Courant (A)
-   - Tension (V)
-   - Tarif actuel (HP/HC)
-
-2. **📈 Index de consommation**
-   - Heures Pleines (kWh)
-   - Heures Creuses (kWh)
-   - Maximum journée (W)
-
-3. **⚙️ Configuration**
-   - Modification des intervalles
-   - Statistiques (données en attente, uploadées, échecs)
-   - **Bouton Reset** (rouge)
-
-#### Status WebSocket
-
-- 🟢 **ONLINE** : Connexion temps réel active
-- 🔴 **OFFLINE** : WebSocket déconnecté (reconnexion auto dans 5s)
+Le tableau de bord affiche en temps réel :
+*   **Puissance instantanée**, **Courant**, **Tarif actuel** (HC/HP), **Horodate TIC**.
+*   **Index de consommation** (Heures Pleines et Creuses en kWh), **Puissance maximale** de la journée.
+*   Une section **Configuration** pour ajuster les intervalles et voir les statistiques d'upload.
+*   Une section **Derniers messages API** affichant les 3 dernières réponses de votre service.
 
 ---
 
-## 🔧 Scénarios d'utilisation
+## 💡 Indicateurs LED
 
-### Scénario 1 : Fonctionnement normal
+La LED bleue intégrée (GPIO2 / D4) fournit un feedback visuel :
 
-```
-Boot → Config OK → WiFi OK → Mode complet
-├─ Collecte TIC continue
-├─ Sauvegarde locale toutes les 30s
-├─ Upload ThingSpeak toutes les 30s
-└─ Interface web accessible
-```
-
-**LED :**
-- Flash rapide toutes les ~2s (acquisition TIC)
-- Double flash toutes les 30s (upload ThingSpeak)
-
-### Scénario 2 : Coupure WiFi
-
-```
-WiFi down détecté
-├─ Basculement mode LOCAL
-├─ Collecte TIC continue ✅
-├─ Sauvegarde locale continue ✅
-├─ Tentative reconnexion toutes les 5 min
-└─ Buffer : jusqu'à 5000 records (~41h)
-```
-
-**Moniteur série :**
-```
-⚠️  WiFi perdu - Basculement mode local
-💾 Donnée sauvegardée localement (142 en attente, ~4 KB)
-🔄 Tentative reconnexion WiFi (Livebox-XXXX)... ❌ Échec
-```
-
-### Scénario 3 : Reconnexion WiFi
-
-```
-WiFi de retour
-├─ Reconnexion automatique
-├─ Upload du buffer (1 par 1)
-└─ Retour mode normal
-```
-
-**Moniteur série :**
-```
-🔄 Tentative reconnexion WiFi (Livebox-XXXX)... ✅ Reconnecté !
-   IP: 192.168.1.100
-📤 Upload des 142 données en attente...
-📡 Upload vers ThingSpeak...
-✅ Upload OK - Reste 141 enregistrement(s)
-...
-✅ Upload OK - Reste 0 enregistrement(s)
-```
-
-### Scénario 4 : Mauvais mot de passe WiFi
-
-```
-Boot → Config OK → WiFi ÉCHEC (15s)
-├─ Basculement mode LOCAL
-├─ Collecte TIC active
-├─ Stockage local actif
-└─ Tentatives reconnexion toutes les 5 min
-```
-
-**Solution :**
-- **Option A** : Attendez que le WiFi revienne (reconnexion auto)
-- **Option B** : Pin D6 → GND au boot → Force AP mode → Reconfigurez
-
-### Scénario 5 : Reset configuration
-
-#### Via interface web (WiFi OK)
-
-```
-Interface web → Bouton "Reset Configuration"
-→ Confirmation
-→ Effacement config + données locales
-→ Reboot en mode AP
-```
-
-#### Via bouton physique (D6 → GND)
-
-```
-Pin D6 à GND au boot
-→ Effacement config
-→ Mode AP forcé
-```
-
-**Moniteur série :**
-```
-🔴 BOUTON RESET DÉTECTÉ - Effacement config
-
-╔════════════════════════════════════╗
-║  MODE CONFIGURATION (AP)           ║
-╚════════════════════════════════════╝
-1. Connectez-vous au WiFi: LinkyMonitor_SETUP
-...
-```
+| Pattern | Signification | Fréquence |
+|---------|---------------|-----------|
+| 🔵🔵 Double flash (200ms) | Upload API OK | 30s (configurable) |
+| 🔴 LED allumée fixe | Erreur critique | Rare |
 
 ---
 
-## 🏗️ Architecture technique
+## 🛠️ Dépannage
+
+### Problème : Le portail captif ne s'ouvre pas
+1.  Ouvrez manuellement `http://192.168.4.1` dans votre navigateur.
+2.  Désactivez les données mobiles sur votre smartphone.
+3.  Oubliez le réseau WiFi et reconnectez-vous.
+
+### Problème : WiFi ne se connecte pas
+*   **Mauvais mot de passe** : Réinitialisez la configuration (voir FAQ) et reconfigurez.
+*   **WiFi 5GHz** : L'ESP8266 ne supporte que le WiFi 2.4GHz.
+*   **SSID caché** : Le portail de configuration ne détecte pas les réseaux cachés.
+
+### Problème : Pas de données TIC
+1.  **Câblage** : Vérifiez que I1 du Linky est sur D7 du Wemos, et I2 sur GND.
+2.  **Activation TIC sur Linky** : Appuyez sur `+` pendant 3s, naviguez jusqu'à "Mode TIC", activez "Mode Standard".
+3.  **Moniteur série** : Vérifiez les messages de l'appareil pour des erreurs.
+
+### Problème : Upload API personnalisée échoue
+1.  **URL et Clé API** : Vérifiez qu'elles sont correctement configurées.
+2.  **Serveur API** : Testez l'URL de votre API dans un navigateur ou avec `curl` pour vérifier son accessibilité.
+3.  **Réponse API** : Le moniteur série affichera la "Réponse API brute" et le "Bloc JSON extrait". Vérifiez si votre API renvoie un JSON valide.
+4.  **Connexion Internet** : Vérifiez la connectivité de l'ESP8266.
+
+### Problème : Buffer local plein
+Si le WiFi est coupé ou l'API inaccessible pendant plus de 41 heures, le buffer local (5000 enregistrements) se remplit. Le système l'efface automatiquement et recommence à zéro.
+
+### Problème : Interface web inaccessible
+1.  Vérifiez que l'ESP8266 est connecté à votre WiFi et notez son adresse IP (via le moniteur série).
+2.  Assurez-vous que votre appareil (PC/smartphone) est sur le même réseau WiFi.
+3.  Désactivez temporairement votre pare-feu si nécessaire.
+
+---
+
+## ❓ FAQ
+
+### Combien de temps de données peut-on stocker localement ?
+Jusqu'à **5000 enregistrements**, soit environ **41.6 heures** (1.7 jours) avec l'intervalle par défaut de 30 secondes.
+
+### Que se passe-t-il si le buffer est plein ?
+Le système l'**efface automatiquement** et recommence à zéro.
+
+### Peut-on changer les intervalles après configuration ?
+**Oui**, via la section "Configuration" de l'interface web. Les changements sont immédiats.
+
+### Le système consomme beaucoup de RAM ?
+**Non**, grâce à un stockage binaire optimisé, la consommation de RAM est très faible (< 1 KB).
+
+### Comment faire une sauvegarde de la configuration ?
+La configuration est stockée dans `/config.json` sur la mémoire interne. Vous pouvez noter votre SSID, mot de passe, URL API et Clé API.
+
+### Le module fonctionne-t-il avec Linky triphasé ?
+**Oui**, mais par défaut, seules les données de la phase 1 sont collectées. Une modification du code est nécessaire pour les autres phases.
+
+### Compatibilité avec mode TIC historique ?
+**Non**, seul le **mode TIC standard** est supporté.
+
+---
+
+## ⚙️ Détails techniques pour développeurs
+
+Cette section fournit des informations plus approfondies sur l'architecture et le fonctionnement interne du projet.
 
 ### Stack logiciel
 
@@ -346,25 +212,25 @@ Pin D6 à GND au boot
 ┌─────────────────────────────────────────┐
 │  Interface Web (HTML/CSS/JS)            │
 │  - WebSocket temps réel                 │
-│  - Bootstrap-like responsive design     │
+│  - Design responsive                    │
 └─────────────────────────────────────────┘
            ↕ WebSocket / REST API
 ┌─────────────────────────────────────────┐
 │  ESPAsyncWebServer + WebSocket          │
 │  - Routes HTTP                          │
-│  - API REST (/api/config, /api/reset)   │
+│  - API REST (/api/config, /api/reset, /api/current, /api/local-records, /api/last_messages)   │
 └─────────────────────────────────────────┘
            ↕
 ┌─────────────────────────────────────────┐
 │  Logique métier (main.cpp)              │
 │  - Tâche 1: Collecte TIC                │
-│  - Tâche 2: Upload ThingSpeak           │
+│  - Tâche 2: Upload API personnalisée    │
 │  - Gestion WiFi intelligente            │
 └─────────────────────────────────────────┘
      ↕                    ↕
 ┌──────────────┐   ┌──────────────────────┐
-│  LittleFS    │   │  ThingSpeak Cloud    │
-│  - Config    │   │  - 8 champs          │
+│  LittleFS    │   │  API Personnalisée   │
+│  - Config    │   │  - Votre service     │
 │  - Buffer    │   │  - Historique        │
 └──────────────┘   └──────────────────────┘
      ↕
@@ -377,317 +243,44 @@ Pin D6 à GND au boot
 
 ### Stockage des données
 
-#### Format binaire optimisé
+Les données TIC sont stockées localement dans un format binaire optimisé sur LittleFS (`/tic_data.bin`).
 
+**Structure `TICData` :**
 ```c
 struct TICData {
-  unsigned long timestamp;   // 4 bytes
-  unsigned long easf01;      // 4 bytes
-  unsigned long easf02;      // 4 bytes
-  int sinsts;                // 4 bytes
-  int irms1;                 // 4 bytes
-  int urms1;                 // 4 bytes
-  int smaxsn;                // 4 bytes
-  int ntarf;                 // 4 bytes
+  unsigned long timestamp;   // Horodate Unix de la mesure
+  bool hasValidTimestamp;    // Indique si l'horodate est valide
+  unsigned long easf01;      // Index Heures Pleines (Wh)
+  unsigned long easf02;      // Index Heures Creuses (Wh)
+  int sinsts;                // Puissance instantanée (W)
+  int irms1;                 // Courant (A)
+  int urms1;                 // Tension (V)
+  int smaxsn;                // Puissance max du jour (W)
+  int ntarf;                 // Tarif actuel (1=HC, 2=HP)
 };
-// Total : 32 bytes / record
+// Taille totale : ~33 bytes par enregistrement
 ```
 
-**Avantages :**
-- ✅ Compact : 32 bytes vs 80 bytes (JSON)
-- ✅ Rapide : Pas de parsing, lecture/écriture directe
-- ✅ Économe en RAM : < 1 KB vs 400 KB (JSON complet)
+### API REST (Détails supplémentaires)
 
-#### Fichiers LittleFS
+#### URL d'upload des données (GET)
 
-| Fichier | Type | Taille max | Description |
-|---------|------|------------|-------------|
-| `/config.json` | JSON | ~500 bytes | WiFi, ThingSpeak, intervalles |
-| `/tic_data.bin` | Binaire | ~160 KB | Buffer 5000 records |
-| `/tic_data.tmp` | Binaire | ~160 KB | Fichier temporaire (upload) |
+Le module envoie les données de consommation à une API personnalisée via une requête HTTP GET. L'URL de base de cette API (`api_url`) et la clé d'authentification (`api_key`) sont entièrement **paramétrables** via l'interface web de configuration du module.
 
-### Timing & Intervalles
+**Structure de l'URL :**
+`[URL_DE_BASE]?api_key=[VOTRE_CLE_API]&timestamp=[HORODATE_MESURE]&papp=[PUISSANCE_INST]&hchc=[INDEX_HC_KWH]&hchp=[INDEX_HP_KWH]&ptec=[TARIF_ACTUEL]`
 
-```
-Événement                    Intervalle par défaut
-─────────────────────────────────────────────────
-Collecte TIC                 Continu (asynchrone)
-Sauvegarde locale           30s (configurable 15-600s)
-Upload ThingSpeak           30s (configurable 15-600s)
-Reconnexion WiFi            5 min (si déconnecté)
-Refresh stats interface     10s (automatique)
-```
 
----
+**Paramètres :**
 
-## 🔌 API REST
-
-### Endpoints disponibles
-
-#### GET `/api/config`
-
-Récupère la configuration et les statistiques.
-
-**Réponse :**
-```json
-{
-  "collectInterval": 30000,
-  "uploadInterval": 30000,
-  "localRecords": 142,
-  "totalUploaded": 5834,
-  "failedUploads": 3,
-  "wifiConnected": true
-}
-```
-
-#### POST `/api/config`
-
-Modifie les intervalles de collecte et d'upload.
-
-**Body :**
-```json
-{
-  "collectInterval": 60000,
-  "uploadInterval": 120000
-}
-```
-
-**Réponse :**
-```json
-{
-  "status": "ok"
-}
-```
-
-#### GET `/api/current`
-
-Récupère les données TIC actuelles.
-
-**Réponse :**
-```json
-{
-  "timestamp": 123456789,
-  "sinsts": 2450,
-  "irms1": 11,
-  "urms1": 230,
-  "easf01": 12345678,
-  "easf02": 9876543,
-  "smaxsn": 3200,
-  "ntarf": 1
-}
-```
-
-#### POST `/api/reset`
-
-Efface la configuration et redémarre en mode AP.
-
-**Réponse :**
-```json
-{
-  "status": "resetting"
-}
-```
-
-> ⚠️ Le module redémarre immédiatement après cette commande.
-
-### WebSocket
-
-**Endpoint :** `ws://<IP>/ws`
-
-**Messages reçus (temps réel) :**
-```json
-{
-  "ts": 123456789,
-  "p": 2450,
-  "i": 11,
-  "u": 230,
-  "hp": 12345678,
-  "hc": 9876543,
-  "pmax": 3200,
-  "tarif": 1,
-  "tarif_str": "HP"
-}
-```
-
-**Fréquence :** À chaque trame TIC reçue (~2s)
-
----
-
-## 💡 Indicateurs LED
-
-La LED bleue intégrée (GPIO2 / D4) fournit un feedback visuel :
-
-| Pattern | Signification | Fréquence |
-|---------|---------------|-----------|
-| 🔵 Flash court (50ms) | Acquisition TIC réussie | ~2-3s |
-| 🔵🔵 Double flash (200ms) | Upload ThingSpeak OK | 30s (configurable) |
-| 🔴 LED allumée fixe | Erreur critique | Rare |
-
-**Exemple de séquence normale :**
-```
-🔵 ─────── 🔵 ─────── 🔵 ─────── 🔵🔵 ─────── 🔵 ───────
-TIC    TIC    TIC    TIC+Upload    TIC
-```
-
----
-
-## 🛠️ Dépannage
-
-### Problème : Le portail captif ne s'ouvre pas
-
-**Solutions :**
-1. Ouvrez manuellement `http://192.168.4.1` dans votre navigateur
-2. Désactivez les données mobiles sur votre smartphone
-3. Oubliez le réseau WiFi et reconnectez-vous
-
-### Problème : WiFi ne se connecte pas
-
-**Vérifications :**
-```bash
-# Moniteur série
-pio device monitor -b 115200
-
-# Cherchez cette ligne
-📡 Connexion WiFi (VotreSSID) - 15s max...
-```
-
-**Causes possibles :**
-- ❌ Mauvais mot de passe → Bouton reset (D6→GND) → Reconfigurez
-- ❌ WiFi 5GHz → Utilisez WiFi 2.4GHz uniquement (ESP8266 limitation)
-- ❌ SSID caché → Le WiFiManager ne détecte pas les SSID cachés
-
-### Problème : Pas de données TIC
-
-**Vérifications :**
-1. **Câblage** : I1 sur D7, I2 sur GND
-2. **Activation TIC sur Linky** :
-   - Appuyez sur `+` pendant 3s
-   - Naviguez jusqu'à "Mode TIC"
-   - Activez "Mode Standard" (pas historique)
-3. **Moniteur série** : Vous devriez voir des trames TIC
-
-```
---- Données reçues ---
-Puissance: 2450 W
-Courant: 11 A
-Tension: 230 V
-Index HP: 12345.6 kWh
-Index HC: 9876.5 kWh
-Tarif: HP
-```
-
-### Problème : Upload ThingSpeak échoue
-
-**Vérifications :**
-1. **API Key valide** : Vérifiez sur ThingSpeak.com
-2. **Limite ThingSpeak** : Maximum 1 requête toutes les 15 secondes
-3. **Connexion Internet** : Testez `ping api.thingspeak.com`
-
-**Moniteur série :**
-```
-📡 Upload vers ThingSpeak...
-❌ Erreur connexion ThingSpeak
-```
-
-**Solution :**
-- Vérifiez votre connexion Internet
-- Vérifiez l'API Key (interface web → Reset → Reconfigurez)
-
-### Problème : Buffer local plein
-
-```
-⚠️  Buffer local plein ! Suppression des anciennes données...
-```
-
-**Causes :**
-- WiFi down pendant > 41h
-- ThingSpeak inaccessible pendant longtemps
-
-**Solution :**
-- Le système efface automatiquement le buffer
-- Pas de perte de données : le buffer redémarre à zéro
-- Rétablissez la connexion WiFi dès que possible
-
-### Problème : Interface web inaccessible
-
-**Vérifications :**
-1. **WiFi connecté ?**
-   ```
-   ✅ WiFi connecté - Mode complet
-      IP: 192.168.1.100
-   ```
-2. **Même réseau ?** Votre PC/smartphone doit être sur le même WiFi
-3. **Firewall ?** Désactivez temporairement
-
-**Solution de secours :**
-- Reset (D6→GND) → Mode AP → Interface à `192.168.4.1`
-
----
-
-## ❓ FAQ
-
-### Combien de temps de données peut-on stocker localement ?
-
-**Réponse :** Jusqu'à **5000 enregistrements**.
-
-Avec l'intervalle par défaut (30s) :
-- 5000 × 30s = **150 000 secondes** = **41.6 heures** = **~1.7 jours**
-
-Espace utilisé : ~160 KB (sur 2-3 MB disponibles)
-
-### Que se passe-t-il si le buffer est plein ?
-
-Le système **efface automatiquement** le buffer et recommence à zéro. Aucune intervention nécessaire.
-
-### Peut-on changer les intervalles après configuration ?
-
-**Oui !** Via l'interface web :
-1. Section "Configuration"
-2. Modifiez les intervalles
-3. Cliquez sur "Sauvegarder"
-4. Effet immédiat, pas besoin de rebooter
-
-### Le système consomme beaucoup de RAM ?
-
-**Non.** Grâce au stockage binaire append-only :
-- RAM utilisée : < 1 KB
-- Pas de chargement complet en mémoire
-- Parfait pour ESP8266 (80 KB RAM total)
-
-### Peut-on utiliser sans ThingSpeak ?
-
-**Non**, ThingSpeak API Key est obligatoire actuellement.
-
-**Alternative :** Modifiez le code pour envoyer vers votre propre serveur (MQTT, InfluxDB, etc.)
-
-### Comment faire une sauvegarde de la configuration ?
-
-La configuration est dans `/config.json` sur LittleFS.
-
-**Via code :**
-```cpp
-// Lecture
-File file = LittleFS.open("/config.json", "r");
-String config = file.readString();
-file.close();
-Serial.println(config);
-```
-
-**Sauvegarde manuelle :**
-1. Notez SSID, mot de passe, API Key
-2. En cas de reset, reconfigurez avec ces valeurs
-
-### Le module fonctionne-t-il avec Linky triphasé ?
-
-**Oui**, mais seules les données de la phase 1 sont collectées par défaut.
-
-Pour triphasé complet, modifiez `decodeLigne()` pour parser `IRMS2`, `IRMS3`, `URMS2`, `URMS3`.
-
-### Compatibilité avec mode TIC historique ?
-
-**Non**, le code actuel supporte uniquement le **mode TIC standard**.
-
-Le mode historique utilise un format différent (1200 bauds, 7E1).
+| Paramètre | Description | Format | Exemple |
+|-----------|-------------|--------|---------|
+| `api_key` | Clé d'authentification de votre API. | Chaîne | `AZERTY` |
+| `timestamp` | Horodate de la mesure TIC. | `YYYY-MM-DD%20HH:MM:SS` | `2025-11-16%2014:30:00` |
+| `papp` | Puissance apparente instantanée (W). | Entier | `1500` |
+| `hchc` | Index Heures Creuses (kWh). | Flottant (2 décimales) | `12345.67` |
+| `hchp` | Index Heures Pleines (kWh). | Flottant (2 décimales) | `9876.54` |
+| `ptec` | Tarif actuel (1=HC, 2=HP). | Entier | `1` |
 
 ---
 
@@ -696,14 +289,12 @@ Le mode historique utilise un format différent (1200 bauds, 7E1).
 ### Documentation officielle
 
 - [Spécification TIC Enedis](https://www.enedis.fr/media/2035/download)
-- [ThingSpeak API](https://www.mathworks.com/help/thingspeak/)
 - [ESP8266 Arduino Core](https://arduino-esp8266.readthedocs.io/)
 - [WiFiManager](https://github.com/tzapu/WiFiManager)
 
 ### Outils utiles
 
 - [PlatformIO](https://platformio.org/)
-- [ThingSpeak](https://thingspeak.com/)
 - [Arduino IDE](https://www.arduino.cc/en/software) (alternative)
 
 ---
@@ -712,7 +303,7 @@ Le mode historique utilise un format différent (1200 bauds, 7E1).
 
 **MIT License**
 
-Copyright (c) 2024 LinkyMonitor
+Copyright (c) 2025 LinkyMonitor
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -734,13 +325,4 @@ Les contributions sont les bienvenues !
 
 ---
 
-## 📞 Support
-
-- **Issues GitHub** : [Ouvrir un ticket](https://github.com/votre-repo/LinkyMonitor/issues)
-- **Discussions** : [Forum](https://github.com/votre-repo/LinkyMonitor/discussions)
-
----
-
-**Fait avec ❤️ par la communauté DIY Home Automation**
-
-Version: 2.0 | Dernière mise à jour: 2024
+Version: 2.0 | Dernière mise à jour: Novembre 2025

@@ -6,7 +6,10 @@
       "Bash(platformio run:*)",
       "Bash(git init:*)",
       "Bash(git remote add:*)",
-      "Bash(git add:*)"
+      "Bash(git add:*)",
+      "Bash(git commit -m \"$(cat <<''EOF''\nLinky Monitor v2.0 - Version complète avec persistance et portail captif\n\nFonctionnalités principales:\n- ✅ Persistance locale des données (LittleFS, format binaire)\n- ✅ Buffer 5000 enregistrements (~41h à 30s d''intervalle, 160 KB)\n- ✅ Interface web temps réel avec WebSocket\n- ✅ Portail captif pour configuration initiale (mode AP)\n- ✅ Configuration WiFi + ThingSpeak via interface web\n- ✅ Reset configuration (web + bouton physique D6)\n- ✅ Reconnexion WiFi automatique toutes les 5 min\n- ✅ Indicateurs LED (1 flash TIC, 2 flashs upload)\n- ✅ API REST complète\n- ✅ Statistiques en temps réel\n\nArchitecture:\n- Format binaire optimisé (32 bytes/record vs 80 bytes JSON)\n- Serveur web asynchrone (ESPAsyncWebServer)\n- Mode non-bloquant pour collecte TIC continue\n- Dual-task: collecte TIC + upload ThingSpeak\n\nCompatibilité:\n- ESP8266 (Wemos D1 Mini)\n- PlatformIO\n- ThingSpeak API\n\n🤖 Generated with Claude Code (https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\")",
+      "Bash(git branch:*)",
+      "Bash(git push:*)"
     ],
     "deny": [],
     "ask": []

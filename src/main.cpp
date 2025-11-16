@@ -1,10 +1,10 @@
 /*
- * Décodeur TIC Linky + Upload ThingSpeak v2.0
+ * Décodeur TIC Linky + Upload v2.0
  * Wemos D1 - Surveillance PAC
  *
  * Améliorations v2:
  * - Persistance locale des données (LittleFS)
- * - 2 tâches séparées: collecte TIC + upload ThingSpeak
+ * - 2 tâches séparées: collecte TIC + upload 
  * - Serveur web temps réel avec WebSocket
  * - Configuration dynamique via portail captif (AP mode)
  * - Reset configuration via web ou bouton physique
@@ -18,6 +18,8 @@
 #include <ESPAsyncTCP.h>
 #include <ArduinoJson.h>
 #include <DNSServer.h>
+#include <time.h>
+#include <WiFiClientSecure.h>
 
 // Configuration TIC
 #define RX_PIN D7
@@ -50,7 +52,8 @@ bool inFrame = false;
 
 // Structure pour stocker une mesure complète
 struct TICData {
-  unsigned long timestamp;   // Timestamp de la mesure
+  unsigned long timestamp;   // Timestamp Unix de la mesure (horodate TIC)
+  bool hasValidTimestamp;    // Flag indiquant si le timestamp est valide
   unsigned long easf01;      // Index HP (Wh)
   unsigned long easf02;      // Index HC (Wh)
   int sinsts;                // Puissance instantanée (W)
@@ -64,19 +67,27 @@ struct TICData {
 TICData currentData = {0};
 TICData lastUploadedData = {0};
 
-// Configuration complète (WiFi + ThingSpeak + Intervalles)
+// Variables pour le parsing de l'horodate TIC
+char currentHorodate[13] = "";  // "AAMMJJHHMMSS" + null terminator
+bool horodateDisponible = false;
+
+// Variables pour le snapshot et la sauvegarde
+bool trameComplete = false;  // Flag indiquant qu'une trame TIC complète est reçue
+unsigned long lastSnapshotTime = 0;  // Dernier moment où un snapshot a été sauvegardé
+
+// Configuration complète (WiFi + API Personnalisée + Intervalles)
 struct AppConfig {
   char wifi_ssid[32];
   char wifi_password[64];
-  char thingspeak_apikey[20];
+  char api_url[100];          // URL de votre API personnalisée
+  char api_key[50];           // Clé API de votre service
   unsigned long collectInterval;  // Intervalle de collecte locale (ms)
-  unsigned long uploadInterval;   // Intervalle d'upload ThingSpeak (ms)
+  unsigned long uploadInterval;   // Intervalle d'upload (ms)
 };
 
 AppConfig config;  // Configuration chargée depuis LittleFS
 
-// Constantes
-const char* thingspeak_server = "api.thingspeak.com";
+
 
 // Timing
 unsigned long lastCollect = 0;
@@ -86,15 +97,26 @@ const unsigned long WIFI_RETRY_INTERVAL = 300000;  // Tentative reconnexion tout
 
 // File de données locales
 #define MAX_LOCAL_RECORDS 5000  // ~41h de données à 30s d'intervalle (~1.7 jours)
-#define DATA_FILE "/tic_data.bin"  // Format binaire append-only (32 bytes/record)
+#define DATA_FILE "/tic_data.bin"  // Format binaire append-only (33 bytes/record avec flag timestamp)
 #define CONFIG_FILE "/config.json"
-#define RECORD_SIZE 32  // Taille fixe d'un enregistrement binaire
+#define RECORD_SIZE sizeof(TICData)  // Taille fixe d'un enregistrement binaire
 
 // Stats
 unsigned int localRecordsCount = 0;
 unsigned int totalUploaded = 0;
 unsigned int failedUploads = 0;
 bool wifiConnected = false;
+bool ticDataReceived = false;  // Flag indiquant qu'au moins une trame TIC valide a été reçue
+
+// Structure pour stocker les messages de l'API
+struct ApiMessage {
+  unsigned long timestamp;
+  char message[100]; // Message de l'API
+};
+
+#define MAX_API_MESSAGES 3
+ApiMessage lastApiMessages[MAX_API_MESSAGES];
+int apiMessageIndex = 0; // Index du prochain message à écrire
 
 // Forward declarations
 void decodeLigne(char* ligne);
@@ -102,7 +124,7 @@ void saveLocalData();
 void loadLocalRecordsCount();
 void uploadPendingData();
 void uploadCurrentData();
-bool uploadDataToThingSpeak(TICData data);
+bool uploadDataToCustomAPI(TICData data);
 bool loadConfig();
 void saveConfig();
 void startAPMode();
@@ -112,7 +134,7 @@ void setupWebServer();
 void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *client,
                       AwsEventType type, void *arg, uint8_t *data, size_t len);
 void sendWebSocketUpdate();
-String getHTML();
+unsigned long convertHorodateToUnix(const char* horodate);
 
 // ============================================================================
 // SETUP
@@ -202,7 +224,7 @@ void setup() {
   // ✅ DÉMARRAGE TIC DANS TOUS LES CAS (mission critique)
   ticSerial.begin(BAUD_RATE, SWSERIAL_7E1);
   Serial.println("✅ TIC démarré");
-  Serial.printf("⏱️  Intervalles: Collecte=%ds | Upload=%ds\n",
+  Serial.printf("⏱️  Intervalles: Collecte=%lds | Upload=%lds\n",
                 config.collectInterval/1000, config.uploadInterval/1000);
   Serial.println("════════════════════════════════════\n");
 }
@@ -213,10 +235,13 @@ void setup() {
 
 void loop() {
   // ══════════════════════════════════════════════════════════════
-  // TÂCHE 1: Lecture continue des trames TIC
+  // TÂCHE 1: Lecture continue des trames TIC (avec délai pour debug)
   // ══════════════════════════════════════════════════════════════
   if (ticSerial.available()) {
     char c = ticSerial.read();
+    
+    // DÉLAI ARTIFICIEL POUR DEBUG (à commenter en production)
+    // delay(100);  // 100ms entre chaque caractère pour ralentir la lecture
 
     if (c == STX) {
       inFrame = true;
@@ -226,12 +251,16 @@ void loop() {
 
     if (c == ETX) {
       inFrame = false;
-      currentData.timestamp = millis();
+      
+      // Marquer la trame comme complète si on a un timestamp valide
+      if (currentData.hasValidTimestamp && ticDataReceived) {
+        trameComplete = true;
+      }
 
       // Flash LED pour confirmer acquisition TIC
-      digitalWrite(LED_PIN, LOW);   // Allumée
-      delay(50);
-      digitalWrite(LED_PIN, HIGH);  // Éteinte
+      // digitalWrite(LED_PIN, LOW);   // Allumée
+      // delay(50);
+      // digitalWrite(LED_PIN, HIGH);  // Éteinte
 
       // Envoi temps réel via WebSocket
       sendWebSocketUpdate();
@@ -255,15 +284,16 @@ void loop() {
   }
 
   // ══════════════════════════════════════════════════════════════
-  // TÂCHE 1bis: Stockage local périodique
+  // TÂCHE 1bis: Stockage local par snapshot de trame complète
   // ══════════════════════════════════════════════════════════════
-  if (millis() - lastCollect > config.collectInterval) {
+  if (trameComplete && (millis() - lastSnapshotTime > config.collectInterval)) {
     saveLocalData();
-    lastCollect = millis();
+    lastSnapshotTime = millis();
+    trameComplete = false;  // Réinitialiser le flag
   }
 
   // ══════════════════════════════════════════════════════════════
-  // TÂCHE 2: Gestion WiFi & Upload ThingSpeak
+  // TÂCHE 2: Gestion WiFi & Upload 
   // ══════════════════════════════════════════════════════════════
 
   // SCÉNARIO 3 : WiFi était OK mais perdu → Passe en mode local
@@ -278,7 +308,7 @@ void loop() {
     tryReconnectWiFi();
   }
 
-  // Upload ThingSpeak si WiFi OK
+  // Upload si WiFi OK
   if (millis() - lastUpload > config.uploadInterval) {
     if (wifiConnected) {
       uploadPendingData();
@@ -290,6 +320,70 @@ void loop() {
   if (wifiConnected) {
     ws.cleanupClients();
   }
+}
+
+// ============================================================================
+// CONVERSION HORODATE TIC → TIMESTAMP UNIX
+// ============================================================================
+
+unsigned long convertHorodateToUnix(const char* horodate) {
+  // Format: "AAMMJJHHMMSS" (12 caractères)
+  // Exemple: "241125112045" → 24/11/25 11:20:45
+  
+  if (strlen(horodate) != 12) return 0;
+  
+  // Extraction manuelle des chiffres pour éviter les problèmes avec atoi
+  int aa = (horodate[0] - '0') * 10 + (horodate[1] - '0');  // Année (2 chiffres)
+  int mm = (horodate[2] - '0') * 10 + (horodate[3] - '0');  // Mois
+  int jj = (horodate[4] - '0') * 10 + (horodate[5] - '0');  // Jour
+  int hh = (horodate[6] - '0') * 10 + (horodate[7] - '0');  // Heure
+  int mn = (horodate[8] - '0') * 10 + (horodate[9] - '0');  // Minute
+  int ss = (horodate[10] - '0') * 10 + (horodate[11] - '0'); // Seconde
+  
+  // Conversion en année complète (2000-2099)
+  int annee = 2000 + aa;
+  
+  // Validation basique
+  if (mm < 1 || mm > 12 || jj < 1 || jj > 31 || 
+      hh > 23 || mn > 59 || ss > 59) {
+    return 0;
+  }
+  
+  // Calcul manuel du timestamp Unix pour éviter les problèmes de fuseau
+  // Epoch: 01/01/1970 00:00:00 UTC
+  
+  // Jours par mois (non bissextile pour simplifier)
+  const int joursParMois[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+  
+  // Calcul des jours depuis 1970
+  unsigned long jours = 0;
+  
+  // Jours des années complètes
+  for (int y = 1970; y < annee; y++) {
+    jours += 365;
+    if ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) {
+      jours += 1; // Année bissextile
+    }
+  }
+  
+  // Jours des mois complets de l'année en cours
+  for (int m = 1; m < mm; m++) {
+    jours += joursParMois[m-1];
+    if (m == 2 && ((annee % 4 == 0 && annee % 100 != 0) || (annee % 400 == 0))) {
+      jours += 1; // Février bissextile
+    }
+  }
+  
+  // Jours du mois en cours (jj-1 car on commence à 1)
+  jours += (jj - 1);
+  
+  // Conversion en secondes
+  unsigned long timestamp = jours * 86400;  // Jours → secondes
+  timestamp += hh * 3600;               // Heures → secondes
+  timestamp += mn * 60;                 // Minutes → secondes
+  timestamp += ss;                       // Secondes
+  
+  return timestamp;
 }
 
 // ============================================================================
@@ -312,11 +406,7 @@ void decodeLigne(char* ligne) {
 
   if (ligne[i] == HT) i++;
 
-  // Skip horodate si présente
-  if (ligne[i] == 'H' || ligne[i] == 'E') {
-    while (ligne[i] != HT && ligne[i] != '\0') i++;
-    if (ligne[i] == HT) i++;
-  }
+  // Pas d'horodate à extraire ici - on utilise le champ DATE
 
   // Extraction donnée
   idx = 0;
@@ -326,26 +416,78 @@ void decodeLigne(char* ligne) {
   donnee[idx] = '\0';
 
   // Stockage des données importantes
-  if (strcmp(etiquette, "EASF01") == 0) {
+  if (strcmp(etiquette, "DATE") == 0) {
+    // Le champ DATE peut contenir un préfixe 'H' ou 'E' + 12 caractères
+    char* horodatePtr = donnee;
+    if ((donnee[0] == 'H' || donnee[0] == 'E') && strlen(donnee) == 13) {
+      horodatePtr = donnee + 1;  // Skip le préfixe H/E
+    }
+    
+    // Extraction de l'horodate du champ DATE (format: AAMMJJHHMMSS)
+    if (strlen(horodatePtr) == 12) {
+      strncpy(currentHorodate, horodatePtr, 12);
+      currentHorodate[12] = '\0';
+      horodateDisponible = true;
+      
+      // Convertir en timestamp Unix et stocker dans currentData
+      unsigned long ts = convertHorodateToUnix(currentHorodate);
+      if (ts > 0) {
+        currentData.timestamp = ts;
+        currentData.hasValidTimestamp = true;
+      } else {
+        Serial.printf("❌ Erreur conversion horodate: %s\n", currentHorodate);
+      }
+    } else {
+      Serial.printf("❌ Format DATE incorrect: '%s' (longueur: %d, attendu 12)\n", horodatePtr, strlen(horodatePtr));
+    }
+  }
+  else if (strcmp(etiquette, "EASF01") == 0) {
     currentData.easf01 = atol(donnee);
+    ticDataReceived = true;  // On a reçu des données TIC valides
   }
   else if (strcmp(etiquette, "EASF02") == 0) {
     currentData.easf02 = atol(donnee);
+    ticDataReceived = true;
   }
   else if (strcmp(etiquette, "SINSTS") == 0) {
     currentData.sinsts = atoi(donnee);
+    ticDataReceived = true;
   }
   else if (strcmp(etiquette, "IRMS1") == 0) {
     currentData.irms1 = atoi(donnee);
+    ticDataReceived = true;
   }
   else if (strcmp(etiquette, "URMS1") == 0) {
     currentData.urms1 = atoi(donnee);
+    ticDataReceived = true;
   }
   else if (strcmp(etiquette, "SMAXSN") == 0) {
-    currentData.smaxsn = atoi(donnee);
+    // SMAXSN format: "HAAAMMJJHHMMSS   VALEUR   X"
+    // On cherche la valeur numérique après l'horodate
+    int valeur = 0;
+    bool enValeur = false;
+    
+    for (int i = 0; i < (int)strlen(donnee); i++) {
+      if (donnee[i] >= '0' && donnee[i] <= '9') {
+        if (!enValeur && i > 12) {  // Skip l'horodate (12+ chars)
+          enValeur = true;
+        }
+        if (enValeur) {
+          valeur = valeur * 10 + (donnee[i] - '0');
+        }
+      } else {
+        if (enValeur) {
+          break;  // Fin de la valeur numérique
+        }
+      }
+    }
+    
+    currentData.smaxsn = valeur;
+    ticDataReceived = true;
   }
   else if (strcmp(etiquette, "NTARF") == 0) {
     currentData.ntarf = atoi(donnee);
+    ticDataReceived = true;
   }
 }
 
@@ -354,21 +496,30 @@ void decodeLigne(char* ligne) {
 // ============================================================================
 
 void saveLocalData() {
+  // Ne sauvegarder que si on a un timestamp TIC valide
+  if (!currentData.hasValidTimestamp) {
+    Serial.println("⚠️  Pas d'horodate TIC valide - Sauvegarde ignorée");
+    return;
+  }
+
   if (localRecordsCount >= MAX_LOCAL_RECORDS) {
     Serial.println("⚠️  Buffer local plein ! Suppression des anciennes données...");
     LittleFS.remove(DATA_FILE);
     localRecordsCount = 0;
   }
 
-  // Append mode : écriture binaire directe de la structure (32 bytes)
+  // Append mode : écriture binaire directe de la structure (33 bytes avec le flag)
   File file = LittleFS.open(DATA_FILE, "a");  // 'a' = append
   if (file) {
     // Écriture binaire directe de la structure TICData
     file.write((uint8_t*)&currentData, sizeof(TICData));
     file.close();
     localRecordsCount++;
-    Serial.printf("💾 Donnée sauvegardée localement (%d en attente, ~%d KB)\n",
-                  localRecordsCount, (localRecordsCount * sizeof(TICData)) / 1024);
+    Serial.printf("💾 [DEBUG] Ecriture locale: %dW | HP:%.1fkWh | HC:%.1fkWh | %s\n",
+                  currentData.sinsts, 
+                  currentData.easf01 / 1000.0, 
+                  currentData.easf02 / 1000.0,
+                  currentData.hasValidTimestamp ? "TS OK" : "TS NOK");
   } else {
     Serial.println("❌ Erreur sauvegarde locale");
   }
@@ -394,10 +545,11 @@ void loadLocalRecordsCount() {
 }
 
 // ============================================================================
-// UPLOAD THINGSPEAK
+// UPLOAD DATA
 // ============================================================================
 
 void uploadPendingData() {
+  Serial.println("📤 [DEBUG] Tentative d'upload des données...");
   if (localRecordsCount == 0) {
     // Pas de données en attente, upload des données actuelles
     uploadCurrentData();
@@ -424,13 +576,13 @@ void uploadPendingData() {
   }
 
   // Upload du premier enregistrement
-  if (uploadDataToThingSpeak(data)) {
+  if (uploadDataToCustomAPI(data)) {
     // Suppression du premier enregistrement : copie des suivants dans un fichier temporaire
     File tempFile = LittleFS.open("/tic_data.tmp", "w");
     if (tempFile) {
       // Copier tous les enregistrements sauf le premier
       uint8_t buffer[sizeof(TICData)];
-      while (file.available() >= sizeof(TICData)) {
+      while (file.available() >= (int)sizeof(TICData)) {
         file.read(buffer, sizeof(TICData));
         tempFile.write(buffer, sizeof(TICData));
       }
@@ -455,7 +607,7 @@ void uploadPendingData() {
 }
 
 void uploadCurrentData() {
-  if (uploadDataToThingSpeak(currentData)) {
+  if (uploadDataToCustomAPI(currentData)) {
     lastUploadedData = currentData;
     totalUploaded++;
   } else {
@@ -463,59 +615,173 @@ void uploadCurrentData() {
   }
 }
 
-bool uploadDataToThingSpeak(TICData data) {
-  Serial.println("📡 Upload vers ThingSpeak...");
+bool uploadDataToCustomAPI(TICData data) {
+  Serial.println("📡 Upload vers API personnalisée...");
 
+  // Parse config.api_url to extract host, path, and port
+  String apiUrl = String(config.api_url);
+  String host = "";
+  String path = "";
+  int port = 80;
+
+  if (apiUrl.startsWith("https://")) {
+    apiUrl = apiUrl.substring(8);
+    port = 443;
+  } else if (apiUrl.startsWith("http://")) {
+    apiUrl = apiUrl.substring(7);
+    port = 80;
+  }
+
+  int firstSlash = apiUrl.indexOf('/');
+  if (firstSlash == -1) {
+    host = apiUrl;
+    path = "/";
+  } else {
+    host = apiUrl.substring(0, firstSlash);
+    path = apiUrl.substring(firstSlash);
+  }
+
+  int colonIndex = host.indexOf(':');
+  if (colonIndex != -1) {
+    port = host.substring(colonIndex + 1).toInt();
+    host = host.substring(0, colonIndex);
+  }
+
+  Serial.printf("   Connexion à l'hôte: %s, port: %d\n", host.c_str(), port);
+
+  // Utiliser WiFiClientSecure pour HTTPS, WiFiClient pour HTTP
   WiFiClient client;
+  WiFiClientSecure clientSecure;
 
-  if (!client.connect(thingspeak_server, 80)) {
-    Serial.println("❌ Erreur connexion ThingSpeak");
-    return false;
-  }
-
-  // Calcul de la consommation depuis le dernier envoi
-  unsigned long consoDepuisEnvoi = 0;
-  if (lastUploadedData.easf01 > 0) {
-    consoDepuisEnvoi = (data.easf01 - lastUploadedData.easf01) +
-                       (data.easf02 - lastUploadedData.easf02);
-  }
-
-  // Construction de l'URL
-  String url = "/update?api_key=";
-  url += config.thingspeak_apikey;
-  url += "&field1=" + String(data.sinsts);                    // Puissance instantanée
-  url += "&field2=" + String(data.easf01 / 1000.0, 1);       // Index HP en kWh
-  url += "&field3=" + String(data.easf02 / 1000.0, 1);       // Index HC en kWh
-  url += "&field4=" + String(data.irms1);                     // Courant
-  url += "&field5=" + String(data.urms1);                     // Tension
-  url += "&field6=" + String(data.smaxsn);                    // Puissance max jour
-  url += "&field7=" + String(data.ntarf);                     // Tarif
-  url += "&field8=" + String(consoDepuisEnvoi);              // Conso depuis dernier envoi
-
-  // Envoi de la requête
-  client.print(String("GET ") + url + " HTTP/1.1\r\n" +
-               "Host: " + thingspeak_server + "\r\n" +
-               "Connection: close\r\n\r\n");
-
-  delay(500);
-
-  bool success = false;
-
-  // Lecture de la réponse
-  while(client.available()) {
-    String line = client.readStringUntil('\r');
-    if (line.length() > 0 && line.length() < 10) {
-      Serial.print("   Réponse: ");
-      Serial.println(line);
-      if (line.toInt() > 0) {
-        success = true;
-      }
+  if (port == 443) {
+    clientSecure.setInsecure(); // Contourne la validation du certificat
+    if (!clientSecure.connect(host.c_str(), port)) {
+      Serial.println("❌ Erreur connexion HTTPS à l'API personnalisée");
+      return false;
+    }
+  } else {
+    if (!client.connect(host.c_str(), port)) {
+      Serial.println("❌ Erreur connexion HTTP à l'API personnalisée");
+      return false;
     }
   }
 
-  client.stop();
+  // Format timestamp to YYYY-MM-DD HH:MM:SS
+  char timestamp_str[24]; // YYYY-MM-DD%20HH:MM:SS + null terminator (21 chars + 1 null = 22)
+  if (data.hasValidTimestamp) {
+    time_t temp_ts = data.timestamp;
+    struct tm* tm_info = gmtime(&temp_ts);
+    strftime(timestamp_str, sizeof(timestamp_str), "%Y-%m-%d%%20%H:%M:%S", tm_info);
+  } else {
+    strcpy(timestamp_str, ""); // Empty if no valid timestamp
+  }
 
-  // Double flash LED pour confirmer upload ThingSpeak
+  // Construction de l'URL pour votre API personnalisée
+  String url = path;
+  url += "?api_key=";
+  url += config.api_key;
+  
+  if (data.hasValidTimestamp) {
+    url += "&timestamp=";
+    url += timestamp_str;
+  }
+  
+  url += "&papp=" + String(data.sinsts);                    // Puissance apparente (SINSTS)
+  url += "&hchc=" + String(data.easf02 / 1000.0, 2);        // Index HC en kWh (2 décimales)
+  url += "&hchp=" + String(data.easf01 / 1000.0, 2);        // Index HP en kWh (2 décimales)
+  url += "&ptec=" + String(data.ntarf);                     // Tarif actuel (NTARF)
+
+  Serial.printf("📡 Upload vers API: PAPP:%dW | HCHC:%.1fkWh | HCHP:%.1fkWh | PTEC:%d | TS:%s\n",
+                data.sinsts, 
+                data.easf02 / 1000.0, 
+                data.easf01 / 1000.0,
+                data.ntarf,
+                data.hasValidTimestamp ? "OUI" : "NON");
+  
+  // DEBUG: Afficher l'URL complète envoyée à votre API
+  Serial.println("🌐 URL API complète:");
+  Serial.println("   " + host + url);
+
+  // Sélectionner le bon client pour l'envoi
+  WiFiClient* activeClient = (port == 443) ? &clientSecure : &client;
+
+  // Envoi de la requête
+  activeClient->print(String("GET ") + url + " HTTP/1.1\r\n" +
+               "Host: " + host + "\r\n" +
+               "User-Agent: ESP8266/1.0\r\n" +
+               "Connection: close\r\n\r\n");
+
+  bool success = false;
+  String responseBody = "";
+
+  // Attendre la réponse
+  unsigned long timeout = millis();
+  while (activeClient->available() == 0) {
+    if (millis() - timeout > 5000) {
+      Serial.println(">>> Client Timeout !");
+      activeClient->stop();
+      return false;
+    }
+  }
+
+  // Lire la réponse en ignorant les en-têtes
+  if (activeClient->find("\r\n\r\n")) {
+    responseBody = activeClient->readString();
+  }
+  
+  activeClient->stop();
+
+  Serial.print("   Réponse API brute: ");
+  Serial.println(responseBody);
+
+  if (responseBody.length() == 0) {
+      Serial.println("❌ Réponse API vide.");
+      // Stocker un message d'erreur
+      lastApiMessages[apiMessageIndex].timestamp = millis();
+      strlcpy(lastApiMessages[apiMessageIndex].message, "Erreur: Reponse API vide", sizeof(lastApiMessages[apiMessageIndex].message));
+      apiMessageIndex = (apiMessageIndex + 1) % MAX_API_MESSAGES;
+      return false;
+  }
+
+  // Extraire uniquement le bloc JSON de la réponse
+  int jsonStart = responseBody.indexOf('{');
+  int jsonEnd = responseBody.lastIndexOf('}');
+
+  if (jsonStart == -1 || jsonEnd == -1 || jsonEnd < jsonStart) {
+    Serial.println("❌ Bloc JSON non trouvé dans la réponse.");
+    lastApiMessages[apiMessageIndex].timestamp = millis();
+    strlcpy(lastApiMessages[apiMessageIndex].message, "Erreur: Bloc JSON introuvable", sizeof(lastApiMessages[apiMessageIndex].message));
+    apiMessageIndex = (apiMessageIndex + 1) % MAX_API_MESSAGES;
+    return false;
+  }
+
+  String jsonString = responseBody.substring(jsonStart, jsonEnd + 1);
+  Serial.print("   Bloc JSON extrait: ");
+  Serial.println(jsonString);
+
+  StaticJsonDocument<200> responseDoc; // Taille adaptée pour une petite réponse JSON
+  DeserializationError error = deserializeJson(responseDoc, jsonString);
+
+  if (!error) {
+    const char* status = responseDoc["status"] | "";
+    const char* message = responseDoc["message"] | "";
+
+    if (strcmp(status, "success") == 0) {
+      success = true;
+    }
+
+    // Stocker le message dans lastApiMessages
+    lastApiMessages[apiMessageIndex].timestamp = millis();
+    strlcpy(lastApiMessages[apiMessageIndex].message, message, sizeof(lastApiMessages[apiMessageIndex].message));
+    apiMessageIndex = (apiMessageIndex + 1) % MAX_API_MESSAGES; // Incrémenter et boucler
+
+    Serial.printf("   Message API: %s\n", message);
+
+  } else {
+    Serial.printf("❌ Erreur parsing réponse API: %s\n", error.c_str());
+  }
+
+  // Double flash LED pour confirmer upload
   if (success) {
     for (int i = 0; i < 2; i++) {
       digitalWrite(LED_PIN, LOW);   // Allumée
@@ -548,22 +814,24 @@ bool loadConfig() {
     return false;
   }
 
-  // Chargement config WiFi + ThingSpeak + Intervalles
+  // Chargement config WiFi + API Personnalisée + Intervalles
   strlcpy(config.wifi_ssid, doc["wifi_ssid"] | "", sizeof(config.wifi_ssid));
   strlcpy(config.wifi_password, doc["wifi_password"] | "", sizeof(config.wifi_password));
-  strlcpy(config.thingspeak_apikey, doc["thingspeak_apikey"] | "", sizeof(config.thingspeak_apikey));
+  strlcpy(config.api_url, doc["api_url"] | "", sizeof(config.api_url));
+  strlcpy(config.api_key, doc["api_key"] | "", sizeof(config.api_key));
   config.collectInterval = doc["collectInterval"] | 30000;
   config.uploadInterval = doc["uploadInterval"] | 30000;
 
   // Vérification que les champs essentiels sont remplis
-  if (strlen(config.wifi_ssid) == 0 || strlen(config.thingspeak_apikey) == 0) {
+  if (strlen(config.wifi_ssid) == 0 || strlen(config.api_url) == 0 || strlen(config.api_key) == 0) {
     Serial.println("❌ Configuration incomplète");
     return false;
   }
 
   Serial.println("✅ Configuration chargée");
   Serial.printf("   WiFi SSID: %s\n", config.wifi_ssid);
-  Serial.printf("   ThingSpeak API: %s\n", config.thingspeak_apikey);
+  Serial.printf("   API URL: %s\n", config.api_url);
+  Serial.printf("   API Key: %s\n", config.api_key);
   return true;
 }
 
@@ -571,7 +839,8 @@ void saveConfig() {
   StaticJsonDocument<512> doc;
   doc["wifi_ssid"] = config.wifi_ssid;
   doc["wifi_password"] = config.wifi_password;
-  doc["thingspeak_apikey"] = config.thingspeak_apikey;
+  doc["api_url"] = config.api_url;
+  doc["api_key"] = config.api_key;
   doc["collectInterval"] = config.collectInterval;
   doc["uploadInterval"] = config.uploadInterval;
 
@@ -591,7 +860,7 @@ void startAPMode() {
   Serial.println("╚════════════════════════════════════╝");
   Serial.println("1. Connectez-vous au WiFi: LinkyMonitor_SETUP");
   Serial.println("2. Ouvrez http://192.168.4.1 dans votre navigateur");
-  Serial.println("3. Configurez WiFi + ThingSpeak API Key");
+  Serial.println("3. Configurez WiFi + API Key");
   Serial.println("4. Le module redémarrera automatiquement\n");
 
   // Démarre le point d'accès
@@ -703,7 +972,7 @@ void startAPMode() {
         <p class="subtitle">Configuration initiale</p>
 
         <div class="info">
-            ℹ️ Configurez votre réseau WiFi et votre clé API ThingSpeak pour démarrer la surveillance.
+            ℹ️ Configurez votre réseau WiFi et votre clé API pour démarrer la surveillance.
         </div>
 
         <form id="configForm">
@@ -718,8 +987,13 @@ void startAPMode() {
             </div>
 
             <div class="form-group">
-                <label>Clé API ThingSpeak</label>
-                <input type="text" name="apikey" id="apikey" required maxlength="20" placeholder="Votre Write API Key">
+                <label>URL de l'API Personnalisée</label>
+                <input type="text" name="api_url" id="api_url" required placeholder="Ex: http://localhost/statelec/public/api/data">
+            </div>
+
+            <div class="form-group">
+                <label>Clé API Personnalisée</label>
+                <input type="text" name="api_key" id="api_key" required maxlength="50" placeholder="Votre clé API">
             </div>
 
             <div class="form-group">
@@ -782,11 +1056,12 @@ void startAPMode() {
       // Récupération et validation
       const char* ssid = doc["ssid"];
       const char* password = doc["password"];
-      const char* apikey = doc["apikey"];
+      const char* api_url = doc["api_url"];
+      const char* api_key = doc["api_key"];
       int collect = doc["collect"] | 30;
       int upload = doc["upload"] | 30;
 
-      if (!ssid || !password || !apikey || strlen(ssid) == 0 || strlen(apikey) == 0) {
+      if (!ssid || !password || !api_url || !api_key || strlen(ssid) == 0 || strlen(api_url) == 0 || strlen(api_key) == 0) {
         request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Champs manquants\"}");
         return;
       }
@@ -794,7 +1069,8 @@ void startAPMode() {
       // Sauvegarde de la configuration
       strlcpy(config.wifi_ssid, ssid, sizeof(config.wifi_ssid));
       strlcpy(config.wifi_password, password, sizeof(config.wifi_password));
-      strlcpy(config.thingspeak_apikey, apikey, sizeof(config.thingspeak_apikey));
+      strlcpy(config.api_url, api_url, sizeof(config.api_url));
+      strlcpy(config.api_key, api_key, sizeof(config.api_key));
       config.collectInterval = collect * 1000;
       config.uploadInterval = upload * 1000;
 
@@ -877,7 +1153,7 @@ void setupWebServer() {
 
   // Page principale
   webServer.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(200, "text/html", getHTML());
+    request->send(LittleFS, "/index.html", "text/html");
   });
 
   // API: Configuration
@@ -889,6 +1165,8 @@ void setupWebServer() {
     doc["totalUploaded"] = totalUploaded;
     doc["failedUploads"] = failedUploads;
     doc["wifiConnected"] = wifiConnected;
+    doc["hasValidTimestamp"] = currentData.hasValidTimestamp;
+    doc["apiUrl"] = config.api_url;  // URL de votre API personnalisée
 
     String response;
     serializeJson(doc, response);
@@ -907,6 +1185,12 @@ void setupWebServer() {
         }
         if (doc.containsKey("uploadInterval")) {
           config.uploadInterval = doc["uploadInterval"];
+        }
+        if (doc.containsKey("api_url")) {
+          strlcpy(config.api_url, doc["api_url"], sizeof(config.api_url));
+        }
+        if (doc.containsKey("api_key")) {
+          strlcpy(config.api_key, doc["api_key"], sizeof(config.api_key));
         }
         saveConfig();
         request->send(200, "application/json", "{\"status\":\"ok\"}");
@@ -932,11 +1216,83 @@ void setupWebServer() {
     request->send(200, "application/json", response);
   });
 
+  // API: 5 derniers enregistrements locaux
+  webServer.on("/api/local-records", HTTP_GET, [](AsyncWebServerRequest *request){
+    StaticJsonDocument<1024> doc;
+    JsonArray records = doc.createNestedArray("records");
+    
+    if (localRecordsCount > 0) {
+      File file = LittleFS.open(DATA_FILE, "r");
+      if (file) {
+        // Calculer combien d'enregistrements lire (max 5)
+        int recordsToRead = min(5, (int)localRecordsCount);
+        int totalRecords = localRecordsCount;
+        
+        // Positionner le curseur pour lire les derniers enregistrements
+        int startPos = (totalRecords - recordsToRead) * sizeof(TICData);
+        file.seek(startPos, SeekSet);
+        
+        // Lire les enregistrements
+        for (int i = 0; i < recordsToRead; i++) {
+          TICData data;
+          size_t bytesRead = file.read((uint8_t*)&data, sizeof(TICData));
+          
+          if (bytesRead == sizeof(TICData) && data.hasValidTimestamp) {
+            JsonObject record = records.createNestedObject();
+            record["timestamp"] = data.timestamp;
+            record["sinsts"] = data.sinsts;
+            record["irms1"] = data.irms1;
+            record["easf01"] = data.easf01;
+            record["easf02"] = data.easf02;
+            record["smaxsn"] = data.smaxsn;
+            record["tarif"] = data.ntarf;
+            
+            // Ajouter l'horodate formatée pour éviter les conversions JavaScript
+            if (strlen(currentHorodate) == 12) {
+              String horodateFormatee = String(currentHorodate[4]) + String(currentHorodate[5]) + "/" +
+                                      String(currentHorodate[2]) + String(currentHorodate[3]) + "/" +
+                                      String(currentHorodate[0]) + String(currentHorodate[1]) + " " +
+                                      String(currentHorodate[6]) + String(currentHorodate[7]) + ":" +
+                                      String(currentHorodate[8]) + String(currentHorodate[9]) + ":" +
+                                      String(currentHorodate[10]) + String(currentHorodate[11]);
+              record["horodate_formatee"] = horodateFormatee;
+            }
+          }
+        }
+        file.close();
+      }
+    }
+    
+    String response;
+    serializeJson(doc, response);
+    request->send(200, "application/json", response);
+  });
+
   // API: Reset configuration (efface config + reboot)
   webServer.on("/api/reset", HTTP_POST, [](AsyncWebServerRequest *request){
     request->send(200, "application/json", "{\"status\":\"resetting\"}");
     delay(500);
     resetConfig();  // Efface config et redémarre
+  });
+
+  // API: Derniers messages API
+  webServer.on("/api/last_messages", HTTP_GET, [](AsyncWebServerRequest *request){
+    StaticJsonDocument<512> doc;
+    JsonArray messages = doc.createNestedArray("messages");
+
+    // Parcourir les messages dans l'ordre chronologique (du plus ancien au plus récent)
+    for (int i = 0; i < MAX_API_MESSAGES; i++) {
+      int idx = (apiMessageIndex + i) % MAX_API_MESSAGES;
+      if (lastApiMessages[idx].timestamp != 0) { // Si le message est valide (non vide)
+        JsonObject msg = messages.createNestedObject();
+        msg["timestamp"] = lastApiMessages[idx].timestamp;
+        msg["message"] = lastApiMessages[idx].message;
+      }
+    }
+    
+    String response;
+    serializeJson(doc, response);
+    request->send(200, "application/json", response);
   });
 
   webServer.begin();
@@ -957,7 +1313,7 @@ void sendWebSocketUpdate() {
   if (ws.count() == 0) return;
 
   StaticJsonDocument<512> doc;
-  doc["ts"] = currentData.timestamp;
+  doc["ts"] = currentData.hasValidTimestamp ? currentData.timestamp : 0;
   doc["p"] = currentData.sinsts;
   doc["i"] = currentData.irms1;
   doc["u"] = currentData.urms1;
@@ -965,347 +1321,26 @@ void sendWebSocketUpdate() {
   doc["hc"] = currentData.easf02;
   doc["pmax"] = currentData.smaxsn;
   doc["tarif"] = currentData.ntarf;
-  doc["tarif_str"] = (currentData.ntarf == 1) ? "HP" : "HC";
+  doc["tarif_str"] = (currentData.ntarf == 1) ? "HC" : "HP";
+  doc["tic_connected"] = ticDataReceived;  // Indique si le compteur TIC est connecté
+  doc["has_timestamp"] = currentData.hasValidTimestamp;  // Indique si l'horodate TIC est valide
+  
+  // Ajouter l'horodate déjà formatée pour éviter les conversions JavaScript
+  if (currentData.hasValidTimestamp) {
+    // Formater l'horodate TIC directement depuis currentHorodate
+    if (strlen(currentHorodate) == 12) {
+      String horodateFormatee = String(currentHorodate[4]) + String(currentHorodate[5]) + "/" +
+                              String(currentHorodate[2]) + String(currentHorodate[3]) + "/" +
+                              String(currentHorodate[0]) + String(currentHorodate[1]) + " " +
+                              String(currentHorodate[6]) + String(currentHorodate[7]) + ":" +
+                              String(currentHorodate[8]) + String(currentHorodate[9]) + ":" +
+                              String(currentHorodate[10]) + String(currentHorodate[11]);
+      doc["horodate_formatee"] = horodateFormatee;
+    }
+  }
 
   String response;
   serializeJson(doc, response);
   ws.textAll(response);
 }
 
-// ============================================================================
-// INTERFACE WEB HTML
-// ============================================================================
-
-String getHTML() {
-  return R"rawliteral(
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Linky Monitor v2.0</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-            padding: 20px;
-        }
-        .container {
-            max-width: 1200px;
-            margin: 0 auto;
-        }
-        header {
-            background: white;
-            border-radius: 10px;
-            padding: 20px;
-            margin-bottom: 20px;
-            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-        }
-        h1 {
-            color: #667eea;
-            font-size: 28px;
-            margin-bottom: 5px;
-        }
-        .subtitle {
-            color: #888;
-            font-size: 14px;
-        }
-        .status {
-            display: inline-block;
-            padding: 5px 10px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: bold;
-            margin-left: 10px;
-        }
-        .status.online { background: #10b981; color: white; }
-        .status.offline { background: #ef4444; color: white; }
-
-        .grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 20px;
-            margin-bottom: 20px;
-        }
-        .card {
-            background: white;
-            border-radius: 10px;
-            padding: 20px;
-            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-        }
-        .card h2 {
-            font-size: 14px;
-            color: #888;
-            margin-bottom: 10px;
-            text-transform: uppercase;
-        }
-        .card .value {
-            font-size: 36px;
-            font-weight: bold;
-            color: #333;
-        }
-        .card .unit {
-            font-size: 18px;
-            color: #888;
-            margin-left: 5px;
-        }
-        .card.power .value { color: #f59e0b; }
-        .card.current .value { color: #3b82f6; }
-        .card.voltage .value { color: #8b5cf6; }
-        .card.tarif .value { color: #10b981; }
-
-        .config-section {
-            background: white;
-            border-radius: 10px;
-            padding: 20px;
-            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-            margin-bottom: 20px;
-        }
-        .config-section h2 {
-            color: #667eea;
-            margin-bottom: 15px;
-        }
-        .form-group {
-            margin-bottom: 15px;
-        }
-        .form-group label {
-            display: block;
-            margin-bottom: 5px;
-            color: #555;
-            font-weight: 500;
-        }
-        .form-group input {
-            width: 100%;
-            padding: 10px;
-            border: 2px solid #e5e7eb;
-            border-radius: 5px;
-            font-size: 14px;
-        }
-        .btn {
-            background: #667eea;
-            color: white;
-            border: none;
-            padding: 10px 20px;
-            border-radius: 5px;
-            cursor: pointer;
-            font-size: 14px;
-            font-weight: bold;
-        }
-        .btn:hover {
-            background: #5568d3;
-        }
-
-        .stats {
-            display: flex;
-            justify-content: space-around;
-            margin-top: 15px;
-        }
-        .stat {
-            text-align: center;
-        }
-        .stat .label {
-            font-size: 12px;
-            color: #888;
-        }
-        .stat .num {
-            font-size: 24px;
-            font-weight: bold;
-            color: #667eea;
-        }
-
-        @media (max-width: 768px) {
-            .grid {
-                grid-template-columns: 1fr;
-            }
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <header>
-            <h1>⚡ Linky Monitor v2.0
-                <span class="status" id="wsStatus">OFFLINE</span>
-            </h1>
-            <div class="subtitle">Surveillance en temps réel de votre consommation électrique</div>
-        </header>
-
-        <div class="grid">
-            <div class="card power">
-                <h2>Puissance Instantanée</h2>
-                <div>
-                    <span class="value" id="power">---</span>
-                    <span class="unit">W</span>
-                </div>
-            </div>
-
-            <div class="card current">
-                <h2>Courant</h2>
-                <div>
-                    <span class="value" id="current">---</span>
-                    <span class="unit">A</span>
-                </div>
-            </div>
-
-            <div class="card voltage">
-                <h2>Tension</h2>
-                <div>
-                    <span class="value" id="voltage">---</span>
-                    <span class="unit">V</span>
-                </div>
-            </div>
-
-            <div class="card tarif">
-                <h2>Tarif Actuel</h2>
-                <div>
-                    <span class="value" id="tarif">---</span>
-                </div>
-            </div>
-        </div>
-
-        <div class="card">
-            <h2>Index</h2>
-            <div class="stats">
-                <div class="stat">
-                    <div class="label">Heures Pleines</div>
-                    <div class="num" id="hp">---</div>
-                    <div class="label">kWh</div>
-                </div>
-                <div class="stat">
-                    <div class="label">Heures Creuses</div>
-                    <div class="num" id="hc">---</div>
-                    <div class="label">kWh</div>
-                </div>
-                <div class="stat">
-                    <div class="label">Max Journée</div>
-                    <div class="num" id="pmax">---</div>
-                    <div class="label">W</div>
-                </div>
-            </div>
-        </div>
-
-        <div class="config-section">
-            <h2>⚙️ Configuration</h2>
-            <div class="form-group">
-                <label>Intervalle de collecte locale (secondes)</label>
-                <input type="number" id="collectInterval" min="15" max="600" step="5" value="30">
-            </div>
-            <div class="form-group">
-                <label>Intervalle d'upload ThingSpeak (secondes)</label>
-                <input type="number" id="uploadInterval" min="15" max="600" step="5" value="30">
-            </div>
-            <button class="btn" onclick="saveConfig()">💾 Sauvegarder</button>
-            <button class="btn" style="background:#ef4444; margin-left:10px;" onclick="resetConfig()">🔄 Reset Configuration</button>
-
-            <div class="stats">
-                <div class="stat">
-                    <div class="label">En attente locale</div>
-                    <div class="num" id="localRecords">0</div>
-                </div>
-                <div class="stat">
-                    <div class="label">Total uploadé</div>
-                    <div class="num" id="totalUploaded">0</div>
-                </div>
-                <div class="stat">
-                    <div class="label">Échecs</div>
-                    <div class="num" id="failedUploads">0</div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        let ws;
-
-        function connectWebSocket() {
-            ws = new WebSocket('ws://' + window.location.hostname + '/ws');
-
-            ws.onopen = function() {
-                document.getElementById('wsStatus').textContent = 'ONLINE';
-                document.getElementById('wsStatus').className = 'status online';
-                console.log('WebSocket connecté');
-            };
-
-            ws.onclose = function() {
-                document.getElementById('wsStatus').textContent = 'OFFLINE';
-                document.getElementById('wsStatus').className = 'status offline';
-                console.log('WebSocket déconnecté - Reconnexion dans 5s...');
-                setTimeout(connectWebSocket, 5000);
-            };
-
-            ws.onmessage = function(event) {
-                const data = JSON.parse(event.data);
-                updateDisplay(data);
-            };
-        }
-
-        function updateDisplay(data) {
-            document.getElementById('power').textContent = data.p || '---';
-            document.getElementById('current').textContent = data.i || '---';
-            document.getElementById('voltage').textContent = data.u || '---';
-            document.getElementById('tarif').textContent = data.tarif_str || '---';
-            document.getElementById('hp').textContent = (data.hp / 1000).toFixed(1);
-            document.getElementById('hc').textContent = (data.hc / 1000).toFixed(1);
-            document.getElementById('pmax').textContent = data.pmax || '---';
-        }
-
-        function loadConfig() {
-            fetch('/api/config')
-                .then(res => res.json())
-                .then(data => {
-                    document.getElementById('collectInterval').value = data.collectInterval / 1000;
-                    document.getElementById('uploadInterval').value = data.uploadInterval / 1000;
-                    document.getElementById('localRecords').textContent = data.localRecords;
-                    document.getElementById('totalUploaded').textContent = data.totalUploaded;
-                    document.getElementById('failedUploads').textContent = data.failedUploads;
-                });
-        }
-
-        function saveConfig() {
-            const config = {
-                collectInterval: parseInt(document.getElementById('collectInterval').value) * 1000,
-                uploadInterval: parseInt(document.getElementById('uploadInterval').value) * 1000
-            };
-
-            fetch('/api/config', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(config)
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'ok') {
-                    alert('✅ Configuration sauvegardée !');
-                    loadConfig();
-                }
-            });
-        }
-
-        function resetConfig() {
-            if (!confirm('⚠️ ATTENTION !\n\nCette action va:\n- Effacer la configuration WiFi\n- Effacer la clé API ThingSpeak\n- Effacer les données locales\n- Redémarrer en mode AP\n\nÊtes-vous sûr ?')) {
-                return;
-            }
-
-            fetch('/api/reset', {
-                method: 'POST'
-            })
-            .then(res => res.json())
-            .then(data => {
-                alert('🔄 Redémarrage en cours...\n\nReconnectez-vous au WiFi "LinkyMonitor_SETUP" pour reconfigurer.');
-            })
-            .catch(err => {
-                // Normal, le module redémarre
-                alert('🔄 Module redémarré en mode configuration');
-            });
-        }
-
-        // Initialisation
-        connectWebSocket();
-        loadConfig();
-        setInterval(loadConfig, 10000); // Refresh stats toutes les 10s
-    </script>
-</body>
-</html>
-)rawliteral";
-}

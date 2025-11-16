@@ -1,0 +1,8 @@
+{
+  "wifi_ssid": "Livebox-B180",
+  "wifi_password": "PQHb4W7dsdzAFTeVG2",
+  "api_url": "http://orwell.alwaysdata.net/api/data", 
+  "api_key": "AZERTY", 
+  "collectInterval": 30000,
+  "uploadInterval": 28000
+}
