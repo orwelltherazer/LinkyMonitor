@@ -1,4 +1,4 @@
-# ⚡ Linky Monitor v2.0
+# ⚡ Linky Monitor v2.1
 
 **Système de monitoring intelligent pour compteurs Linky français**
 

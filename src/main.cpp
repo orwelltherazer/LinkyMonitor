@@ -150,7 +150,7 @@ void setup() {
   pinMode(RESET_PIN, INPUT_PULLUP);
 
   Serial.println("\n╔════════════════════════════════════╗");
-  Serial.println("║  Linky Monitor v2.0                ║");
+  Serial.println("║  Linky Monitor v2.1                ║");
   Serial.println("║  - Persistance locale (LittleFS)   ║");
   Serial.println("║  - Interface web temps réel        ║");
   Serial.println("║  - Portail captif au 1er boot      ║");
@@ -462,27 +462,18 @@ void decodeLigne(char* ligne) {
     ticDataReceived = true;
   }
   else if (strcmp(etiquette, "SMAXSN") == 0) {
-    // SMAXSN format: "HAAAMMJJHHMMSS   VALEUR   X"
-    // On cherche la valeur numérique après l'horodate
-    int valeur = 0;
-    bool enValeur = false;
-    
-    for (int i = 0; i < (int)strlen(donnee); i++) {
-      if (donnee[i] >= '0' && donnee[i] <= '9') {
-        if (!enValeur && i > 12) {  // Skip l'horodate (12+ chars)
-          enValeur = true;
+    // SMAXSN format: "HAAAMMJJHHMMSS   VALEUR"
+    // The value is a 5-digit string, padded with '0', starting after the 13-char horodate.
+    if (strlen(donnee) > 13) {
+        // Skip the horodate part and any spaces
+        char* value_ptr = donnee + 13;
+        while (*value_ptr == ' ' && *value_ptr != '\0') {
+            value_ptr++;
         }
-        if (enValeur) {
-          valeur = valeur * 10 + (donnee[i] - '0');
-        }
-      } else {
-        if (enValeur) {
-          break;  // Fin de la valeur numérique
-        }
-      }
+        currentData.smaxsn = atoi(value_ptr);
+    } else {
+        currentData.smaxsn = 0;
     }
-    
-    currentData.smaxsn = valeur;
     ticDataReceived = true;
   }
   else if (strcmp(etiquette, "NTARF") == 0) {
@@ -968,7 +959,7 @@ void startAPMode() {
 </head>
 <body>
     <div class="container">
-        <h1>⚡ Linky Monitor v2.0</h1>
+        <h1>⚡ Linky Monitor v2.1</h1>
         <p class="subtitle">Configuration initiale</p>
 
         <div class="info">
@@ -1248,15 +1239,12 @@ void setupWebServer() {
             record["tarif"] = data.ntarf;
             
             // Ajouter l'horodate formatée pour éviter les conversions JavaScript
-            if (strlen(currentHorodate) == 12) {
-              String horodateFormatee = String(currentHorodate[4]) + String(currentHorodate[5]) + "/" +
-                                      String(currentHorodate[2]) + String(currentHorodate[3]) + "/" +
-                                      String(currentHorodate[0]) + String(currentHorodate[1]) + " " +
-                                      String(currentHorodate[6]) + String(currentHorodate[7]) + ":" +
-                                      String(currentHorodate[8]) + String(currentHorodate[9]) + ":" +
-                                      String(currentHorodate[10]) + String(currentHorodate[11]);
-              record["horodate_formatee"] = horodateFormatee;
-            }
+            // Correction: utiliser le timestamp de l'enregistrement et non la valeur globale
+            char horodate_str[20];
+            time_t temp_ts = data.timestamp;
+            struct tm* tm_info = gmtime(&temp_ts);
+            strftime(horodate_str, sizeof(horodate_str), "%d/%m/%y %H:%M:%S", tm_info);
+            record["horodate_formatee"] = String(horodate_str);
           }
         }
         file.close();

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Linky Monitor v2.0</title>
+    <title>Linky Monitor v2.1</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -158,10 +158,10 @@
 <body>
     <div class="container">
         <header>
-            <h1>⚡ Linky Monitor v2.0
+            <h1>⚡ Linky Monitor v2.1
                 <span class="status" id="wsStatus">OFFLINE</span>
             </h1>
-            <div class="subtitle">Surveillance en temps réel de votre consommation électrique</div>
+            <div class="subtitle">Surveillance en temps réel de la consommation électrique</div>
         </header>
 
         <div id="ticAlert" class="alert" style="display:none; background:#fee; border:2px solid #f88; padding:15px; border-radius:8px; margin:15px 0; text-align:center;">
@@ -197,7 +197,6 @@
                 <h2>🕐 Horodate TIC</h2>
                 <div style="font-size: 14px; color: #666;">
                     <div id="horodate">---</div>
-                    <div id="timestamp" style="font-size: 12px; margin-top: 5px;">---</div>
                 </div>
             </div>
         </div>
@@ -363,10 +362,8 @@
             if (data.ts && data.ts > 0) {
                 const horodateStr = formaterHorodate(data.ts, data.horodate_formatee);
                 document.getElementById('horodate').textContent = horodateStr;
-                document.getElementById('timestamp').textContent = `Timestamp: ${data.ts}`;
             } else {
                 document.getElementById('horodate').textContent = '---';
-                document.getElementById('timestamp').textContent = 'Pas d\'horodate TIC';
             }
         }
 
@@ -374,8 +371,16 @@
             fetch('/api/config')
                 .then(res => res.json())
                 .then(data => {
-                    document.getElementById('collectInterval').value = data.collectInterval / 1000;
-                    document.getElementById('uploadInterval').value = data.uploadInterval / 1000;
+                    const collectIntervalEl = document.getElementById('collectInterval');
+                    if (document.activeElement !== collectIntervalEl) {
+                        collectIntervalEl.value = data.collectInterval / 1000;
+                    }
+
+                    const uploadIntervalEl = document.getElementById('uploadInterval');
+                    if (document.activeElement !== uploadIntervalEl) {
+                        uploadIntervalEl.value = data.uploadInterval / 1000;
+                    }
+                    
                     document.getElementById('localRecords').textContent = data.localRecords;
                     document.getElementById('totalUploaded').textContent = data.totalUploaded;
                     document.getElementById('failedUploads').textContent = data.failedUploads;
